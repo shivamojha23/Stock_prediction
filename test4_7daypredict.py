@@ -14,7 +14,7 @@ from tensorflow.keras.models import Sequential
 from tensorflow.keras.layers import LSTM, Dense, Dropout, Bidirectional
 from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
 import matplotlib.pyplot as plt
-from datetime import timedelta
+from datetime import timedelta, date
 
 # Lock Randomness
 SEED = 42
@@ -24,12 +24,12 @@ np.random.seed(SEED)
 tf.random.set_seed(SEED)
 
 print("--------------------------------------------------")
-print("   🏛️ GRANDMASTER AI (v12.0)                      ")
-print("   (Stock + Market + Sector + RSI + PE Filter)    ")
+print("   🔮 LIVE FUTURE PREDICTOR (v13.0)               ")
+print("   (Generating Forecast for Tomorrow onwards)     ")
 print("--------------------------------------------------")
 
 # ==========================================
-# 1. INTELLIGENT SECTOR MAPPING
+# 1. SETUP & MAPPING
 # ==========================================
 try:
     session = cffi_requests.Session(impersonate="chrome")
@@ -39,36 +39,21 @@ except ImportError:
 
 
 def get_sector_symbol(stock_symbol):
-    """
-    Returns the Sector Index Ticker for a given stock.
-    (e.g., Tata Motors -> Nifty Auto)
-    """
-    # Simple Map (You can add more)
-    # Note: Yahoo Tickers for Nifty Indices usually start with ^CNX
     sector_map = {
-        # AUTO
         "TMCV.NS": "^CNXAUTO", "TMPV.NS": "^CNXAUTO", "TATAMOTORS.NS": "^CNXAUTO",
-        "MARUTI.NS": "^CNXAUTO", "M&M.NS": "^CNXAUTO", "HEROMOTOCO.NS": "^CNXAUTO",
-
-        # IT
-        "TCS.NS": "^CNXIT", "INFY.NS": "^CNXIT", "WIPRO.NS": "^CNXIT", "HCLTECH.NS": "^CNXIT",
-
-        # BANK
-        "HDFCBANK.NS": "^NSEBANK", "SBIN.NS": "^NSEBANK", "ICICIBANK.NS": "^NSEBANK", "AXISBANK.NS": "^NSEBANK",
-
-        # METAL
+        "MARUTI.NS": "^CNXAUTO", "M&M.NS": "^CNXAUTO",
+        "TCS.NS": "^CNXIT", "INFY.NS": "^CNXIT", "WIPRO.NS": "^CNXIT",
+        "HDFCBANK.NS": "^NSEBANK", "SBIN.NS": "^NSEBANK", "ICICIBANK.NS": "^NSEBANK",
         "TATASTEEL.NS": "^CNXMETAL", "JINDALSTEL.NS": "^CNXMETAL", "HINDALCO.NS": "^CNXMETAL",
-
-        # ENERGY/OIL
-        "RELIANCE.NS": "^CNXENERGY", "ONGC.NS": "^CNXENERGY", "NTPC.NS": "^CNXENERGY",
+        "RELIANCE.NS": "^CNXENERGY", "ONGC.NS": "^CNXENERGY",
     }
     return sector_map.get(stock_symbol, None)
 
 
 # ==========================================
-# 2. FETCH DATA (The "Three Musketeers")
+# 2. FETCH FULL DATA (NO CUTOFF)
 # ==========================================
-user_input = input("Enter Stock (e.g. TATASTEEL, TCS): ").strip().upper()
+user_input = input("Enter Stock (e.g. RELIANCE, TATASTEEL): ").strip().upper()
 if not (user_input.endswith('.NS') or user_input.endswith('.BO')):
     aliases = {"TATAMOTORS": "TMCV.NS", "ZOMATO": "ZOMATO.NS", "TATASTEEL": "TATASTEEL.NS", "TCS": "TCS.NS"}
     stock_symbol = aliases.get(user_input, user_input + '.NS')
@@ -79,11 +64,9 @@ print(f"1️⃣  Fetching Stock: {stock_symbol}...")
 stock_obj = yf.Ticker(stock_symbol, session=session)
 stock_data = stock_obj.history(period="max")
 
-# Fetch Market (Nifty 50)
 print(f"2️⃣  Fetching Market Context (Nifty 50)...")
 market_data = yf.Ticker("^NSEI", session=session).history(period="max")
 
-# Fetch Sector
 sector_symbol = get_sector_symbol(stock_symbol)
 sector_data = None
 if sector_symbol:
@@ -92,30 +75,20 @@ if sector_symbol:
 else:
     print("⚠️ Sector not mapped. Using Market Trend only.")
 
-# MERGE LOGIC
-# We merge Market first
+# Merge Logic
 df = pd.merge(stock_data[['Close']], market_data[['Close']], left_index=True, right_index=True,
               suffixes=('_Stock', '_Market'))
-
-# We merge Sector if available
 if sector_data is not None:
     df = pd.merge(df, sector_data[['Close']], left_index=True, right_index=True)
     df.rename(columns={'Close': 'Close_Sector'}, inplace=True)
 else:
-    # If no sector, we just duplicate Market column to keep dimensions safe
     df['Close_Sector'] = df['Close_Market']
 
-print(f"✅ Data Fusion Complete: {len(df)} synced trading days.")
+print(f"✅ Data Ready: {len(df)} days up to {df.index[-1].date()}")
 
 # ==========================================
-# 3. FEATURE ENGINEERING (5-Layer Brain)
+# 3. FEATURE ENGINEERING
 # ==========================================
-# 1. Stock Price
-# 2. Market Price
-# 3. Sector Price
-# 4. RSI (Technical Momentum)
-# 5. Day of Week (Calendar Logic)
-
 df['RSI'] = ta.rsi(df['Close_Stock'], length=14)
 df['DayOfWeek'] = df.index.dayofweek
 df.dropna(inplace=True)
@@ -126,44 +99,26 @@ dataset = df[features].values
 scaler = MinMaxScaler(feature_range=(0, 1))
 scaled_data = scaler.fit_transform(dataset)
 
-# Cutoff for Time Travel (Hide last 7 days)
-real_today = df.index[-1]
-cutoff_date = real_today - timedelta(days=8)
-cutoff_idx = df.index.get_loc(df[df.index <= cutoff_date].index[-1])
-
-train_data = scaled_data[:cutoff_idx]
-test_data = scaled_data[cutoff_idx:]
-
-# Configuration
 time_step = 60
 forecast_days = 7
 
 
 # ==========================================
-# 4. PREPARE DATA
+# 4. TRAIN ON ALL DATA (NO SPLIT)
 # ==========================================
-def create_multistep_dataset(dataset, time_step, forecast_days):
+def create_dataset(dataset, time_step, forecast_days):
     X, Y = [], []
     for i in range(len(dataset) - time_step - forecast_days + 1):
         X.append(dataset[i:(i + time_step)])
-        # Target: ONLY Stock Price (Column 0)
         Y.append(dataset[i + time_step: i + time_step + forecast_days, 0])
     return np.array(X), np.array(Y)
 
 
-X, y = create_multistep_dataset(train_data, time_step, forecast_days)
+X, y = create_dataset(scaled_data, time_step, forecast_days)
 
-if len(X) == 0:
-    print("❌ Error: History too short.")
-    exit()
-
-# ==========================================
-# 5. TRAIN (DEEP AGGRESSIVE NETWORK)
-# ==========================================
 model = Sequential()
-# Input shape: (time_step, 5 features)
 model.add(Bidirectional(LSTM(128, return_sequences=True), input_shape=(time_step, 5)))
-model.add(Dropout(0.1))  # Low dropout
+model.add(Dropout(0.1))
 model.add(LSTM(64, return_sequences=False))
 model.add(Dropout(0.1))
 model.add(Dense(forecast_days))
@@ -172,84 +127,71 @@ model.compile(optimizer='adam', loss='mean_squared_error')
 early_stop = EarlyStopping(monitor='loss', patience=15, restore_best_weights=True)
 reduce_lr = ReduceLROnPlateau(monitor='loss', factor=0.5, patience=5)
 
-print(f"\n🧠 Training AI (Correlating Stock + Market + Sector)...")
+print(f"\n🧠 Training on Full History...")
 model.fit(X, y, epochs=50, batch_size=32, callbacks=[early_stop, reduce_lr], verbose=0)
 print("✅ Training Complete.")
 
 # ==========================================
-# 6. PREDICT & VERIFY
+# 5. PREDICT THE FUTURE
 # ==========================================
-last_chunk = train_data[-time_step:].reshape(1, time_step, 5)
+# Take the absolute last chunk of data available (Today back to -60 days)
+last_chunk = scaled_data[-time_step:].reshape(1, time_step, 5)
 future_pred_scaled = model.predict(last_chunk)
 
-# Inverse Scale (Trick for 5 columns)
+# Inverse Scale
 dummy_matrix = np.zeros((forecast_days, 5))
 dummy_matrix[:, 0] = future_pred_scaled[0]
 predicted_prices = scaler.inverse_transform(dummy_matrix)[:, 0]
 
-# Actual Data
-actual_prices_scaled = test_data[:forecast_days]
-actual_prices = scaler.inverse_transform(actual_prices_scaled)[:, 0]
-dates = df.index[cutoff_idx:][:len(actual_prices)]
-
-compare_len = min(len(actual_prices), len(predicted_prices))
-final_pred = predicted_prices[:compare_len]
-final_actual = actual_prices[:compare_len]
-final_dates = dates[:compare_len]
-
 # ==========================================
-# 7. FUNDAMENTAL SAFETY CHECK (PE RATIO)
+# 6. FUNDAMENTAL CHECK
 # ==========================================
-# We fetch this LIVE because it doesn't need to go into the LSTM history
-print("\n📊 Checking Fundamentals (PE Ratio)...")
 try:
     pe_ratio = stock_obj.info.get('trailingPE', None)
 except:
     pe_ratio = None
 
-fundamental_warning = ""
+fundamental_note = ""
 if pe_ratio:
-    print(f"   Current PE Ratio: {pe_ratio:.2f}")
     if pe_ratio > 80:
-        fundamental_warning = "⚠️ HIGH RISK: Stock is extremely expensive (PE > 80)."
+        fundamental_note = "⚠️ (Overvalued)"
     elif pe_ratio < 15:
-        fundamental_warning = "✅ VALUE BUY: Stock is cheap (PE < 15)."
+        fundamental_note = "✅ (Undervalued)"
     else:
-        fundamental_warning = "ℹ️ FAIR VALUE: PE is moderate."
-else:
-    fundamental_warning = "ℹ️ PE Ratio Unavailable (Data hidden by Yahoo)."
+        fundamental_note = "ℹ️ (Fair Value)"
 
 # ==========================================
-# 8. FINAL REPORT
+# 7. LIVE REPORT
 # ==========================================
-print("\n==========================================================================")
-print(f"📊 GRANDMASTER VERIFICATION: {stock_symbol}")
-print(f"   {fundamental_warning}")
-print("==========================================================================")
-print(f"{'DATE':<12} | {'PREDICTED':<10} | {'ACTUAL':<10} | {'DIFF':<10} | {'STATUS'}")
-print("-" * 75)
+last_close = df['Close_Stock'].iloc[-1]
+last_date = df.index[-1].date()
 
-for i in range(compare_len):
-    date_str = final_dates[i].strftime("%d-%b")
-    pred = final_pred[i]
-    act = final_actual[i]
-    diff = pred - act
+print("\n==================================================")
+print(f"🚀 LIVE FORECAST: {stock_symbol}")
+print(f"   Last Traded Price: ₹{last_close:.2f} ({last_date})")
+print(f"   PE Ratio: {pe_ratio if pe_ratio else 'N/A'} {fundamental_note}")
+print("==================================================")
+print(f"{'DAY':<10} | {'DATE':<12} | {'PREDICTION':<10} | {'TREND'}")
+print("-" * 55)
 
-    if abs(diff) < (act * 0.02):
-        status = "✅ PERFECT"
-    elif abs(diff) < (act * 0.05):
-        status = "⚠️ GOOD"
-    else:
-        status = "❌ OFF"
+# Generate Future Dates (Skipping Weekends)
+future_dates = []
+current_date = last_date
+while len(future_dates) < forecast_days:
+    current_date += timedelta(days=1)
+    if current_date.weekday() < 5:  # 0-4 are Mon-Fri
+        future_dates.append(current_date)
 
-    print(f"{date_str:<12} | ₹{pred:<9.2f} | ₹{act:<9.2f} | {diff:<+9.2f}  | {status}")
+for i in range(forecast_days):
+    price = predicted_prices[i]
+    date_str = future_dates[i].strftime("%d-%b (%a)")
 
-print("--------------------------------------------------------------------------")
+    # Compare with previous day (or last close for first day)
+    prev_price = last_close if i == 0 else predicted_prices[i - 1]
+    change = price - prev_price
+    direction = "🟢 UP" if change > 0 else "🔴 DOWN"
 
-plt.figure(figsize=(10, 5))
-plt.plot(final_dates, final_actual, marker='o', color='green', label='ACTUAL Reality', linewidth=2)
-plt.plot(final_dates, final_pred, marker='x', color='red', linestyle='--', label='AI Prediction')
-plt.title(f"Grandmaster Test: {stock_symbol} + Sector + Market")
-plt.legend()
-plt.grid(True)
-plt.show()
+    print(f"Day {i + 1:<5} | {date_str:<12} | ₹{price:<9.2f} | {direction}")
+
+print("==================================================")
+print("⚠️ DISCLAIMER: This is an AI Project. Do not trade real money.")
